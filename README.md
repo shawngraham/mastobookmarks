@@ -4,7 +4,7 @@ I book mark stuff on Mastodon all the time. Sometimes I favourite it; this might
 
 _then!_
 
-I thought to myself, mastodon has an API, I don't like searching for things, and I do like trying to see how things interconnect. Thus I set out to wire this repo to my mastodon account such that my computer will ping Mastodon once a week, grab any bookmarks/favourites, make a notecard, and place the notecard in this repo.
+I thought to myself, mastodon has an API, I don't like searching for things, and I do like trying to see how things interconnect. Thus I set out to wire this repo to my mastodon account such that my computer will ping Mastodon once a week, grab any bookmarks/favourites, make a notecard, and place the notecard in this repo. In the config file below, I point the get-stuff-from-mastodon script to output in the content folder of this repo. You could point it at your obsidian vault or where'er the fancy takes you.
 
 I could probably do this all in a single github action, but for now there's a pause where I can look at things on my own computer before trying it out on the interwebs.
 
@@ -35,7 +35,7 @@ cat << 'EOF' > ~/.config/mastodon_sync/config.json
 {
   "instance": "https://YOUR_MASTODON_SERVER",
   "access_token": "PASTE_YOUR_ACCESS_TOKEN_HERE",
-  "output_dir": "~/MastodonNotes"
+  "output_dir": "~/mastobookmarks/content"
 }
 EOF
 chmod 600 ~/.config/mastodon_sync/config.json

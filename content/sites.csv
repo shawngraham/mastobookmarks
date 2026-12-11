@@ -1,0 +1,4 @@
+name,lat,lon,notes
+Site A,45.4215,-75.6972,Survey transect 1
+Site B,45.3876,-75.6960,Surface scatter
+NA_Example,NA,NA,Skipped automatically on the map

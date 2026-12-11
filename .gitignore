@@ -1,3 +1,4 @@
 .DS_Store
 content/.DS_Store
 /content
+.garden/semantic_map.json

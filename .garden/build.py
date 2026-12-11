@@ -397,7 +397,7 @@ document.querySelectorAll('.garden-map').forEach((el) => {
   </main>
   <footer class="site-footer container">
     <span>{author}</span>
-    <span><a href="{site_url('graph.html')}">Explore Note Graph</a></span>
+    <span><a href="{site_url('map.html')}">Explore Similarity Map</a></span>
   </footer>
   {map_init}
   <script>

@@ -1,65 +1,423 @@
-# Research Notes Template
+# An experiment
 
-## A kind of digital garden
+I book mark stuff on Mastodon all the time. Sometimes I favourite it; this might mean I really liked it, it might be a way of signalling to the writer that I appreciated the thought, it might only mean 'I acknowledge your response'. It might be that I meant to bookmark it. I also like Obsidian, notes, personal knowledge management stuff, and I also cooked up this [digital garden is powered by a template I developed for students to use in one of my classes](https://github.com/shawngraham/open-research-notes-template).
 
-No local software installation required—everything works directly in your browser on GitHub.
+_then!_
 
-A 'garden' metaphor is appropriate because your notes are always _growing_. 
+I thought to myself, mastodon has an API, I don't like searching for things, and I do like trying to see how things interconnect. Thus I set out to wire this repo to my mastodon account such that my computer will ping Mastodon once a week, grab any bookmarks/favourites, make a notecard, and place the notecard in this repo. In the config file below, I point the get-stuff-from-mastodon script to output in the content folder of this repo. You could point it at your obsidian vault or where'er the fancy takes you.
 
-## 1. Create & Turn On Your Site
-1. Click **Use this template → Create a new repository**.
-2. Open **Settings → Pages**.
-3. Under **Build and deployment → Source**, choose **GitHub Actions**.
+I could probably do this all in a single github action, but for now there's a pause where I can look at things on my own computer before trying it out on the interwebs.
 
-## 2. Personalize `config.yml`
-Click `config.yml` → click the pencil icon → update `title`, `description`, and `author` → **Commit changes**.
+## How
 
-## 3. Grow Your Garden in `content/`
-Upload or create Markdown (`.md`), image (`.png`, `.jpg`), 3D (`.glb`), and map (`.csv` / `.geojson`) files inside `content/`:
+Step 1: Create a Mastodon Access Token
 
-- **Link notes:** `[[Other Note]]` or `[[other-note|Custom text]]`
-- **Embed image:** `![Caption](photo.png)` or `![[photo.png|Caption]]`
-- **Embed 3D model:** `![Caption](model.glb)` or `![[model.glb|Caption]]` *(keep uploads under 25 MiB, or paste an `https://` link to an external `.glb`)*
-- **Embed map:** `![Caption](locations.csv)` or `![[locations.csv|Caption]]` *(CSV must include `lat` and `lon` columns in decimal degrees; blank/`NA` rows are skipped)*
+    Log into your Mastodon server (e.g., https://scholar.social).
 
-You can indicate, if you wish, what stage your notes are at by using these values: 'seedling', budding', or 'evergreen', in a note's metadata, eg:
+    Go to Preferences → Development → New Application.
 
-```yaml
----
-title: "A thought about knowledge graphs"
-stage: budding
-date: 2026-12-03
-tags: [archaeology, spatial]
----
+    Give it a name (e.g., Markdown Archive Sync).
+
+    Under Scopes, check:
+
+        read:bookmarks[1]
+
+        read:favourites[3]
+        (Uncheck everything else if you want minimal permissions.)
+
+    Click Submit, open the app, and copy Your access token.
+
+Step 2: Create the Config File
+
+```
+mkdir -p ~/.config/mastodon_sync
+cat << 'EOF' > ~/.config/mastodon_sync/config.json
+{
+  "instance": "https://YOUR_MASTODON_SERVER",
+  "access_token": "PASTE_YOUR_ACCESS_TOKEN_HERE",
+  "output_dir": "~/mastobookmarks/content"
+}
+EOF
+chmod 600 ~/.config/mastodon_sync/config.json
+```
+Step 3: Create the Sync Script
+
+```
+mkdir -p ~/bin
 ```
 
-## Using local serendipity engine
+Make this:
 
-The repository contains `serendipity.py`. This script is not run when deploying to github. Instead, you have to download the repo and then run it. It will inject the results - clearly marked - into your notes. Similarity/dissimilarity is calculated through the use of word embeddings. The script will download an embedding model for first use. The graph view uses 'dissimilarity' to repulse nodes, and 'similarity' to attract; turn that feature off, and the graph view just relies on the existing wikilinks.
-
-Incidentally, the preview command below will also give you a `_site` folder whose contents can then be deployed where you want (eg netlify, etc).
-
-Download this repo. Then:
-
-### One-time local install
-`pip install sentence-transformers pyyaml`
-
-### Preview similarity score distribution & proposed links without changing files
-`python .garden/serendipity.py --dry-run`
-
-### Inject Auto-Serendipity sections with custom thresholds
-`python .garden/serendipity.py --sim-threshold 0.42 --dissim-threshold 0.12`
-
-### Preview the built site locally (optional)
-```pip install markdown
-python .garden/build.py && python -m http.server -d _site
 ```
-### Remove all Auto-Serendipity sections if you ever want to reset
-`python .garden/serendipity.py --clean`
+#!/usr/bin/env python3
+"""
+Poll Mastodon bookmarks and favourites and write them as Markdown files
+with YAML frontmatter. Uses only Python 3 standard library.
+"""
+
+import argparse
+from datetime import datetime
+from html.parser import HTMLParser
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 
 
-## updates:
-Original: SG, Dec 3 2026.
-Serendipity engine: SG, Dec 4, 2026
-Demo note cards with observations relating to antiquities trade: SG, Dec 4, 2026
+CONFIG_PATH = Path.home() / ".config" / "mastodon_sync" / "config.json"
+STATE_PATH = Path.home() / ".config" / "mastodon_sync" / "state.json"
+USER_AGENT = "MastodonMarkdownSync/1.0"
+
+
+class MastodonHTMLConverter(HTMLParser):
+    """Convert Mastodon status HTML into clean Markdown and plain text."""
+
+    def __init__(self, as_markdown=True):
+        super().__init__(convert_charrefs=True)
+        self.as_markdown = as_markdown
+        self.out = []
+        self.in_a = False
+        self.a_href = None
+        self.a_classes = set()
+        self.a_buf = []
+        self.in_blockquote = False
+
+    def handle_starttag(self, tag, attrs):
+        attr_dict = dict(attrs)
+        classes = set(attr_dict.get("class", "").split())
+
+        if tag == "br":
+            self.out.append("\n" if self.as_markdown else " ")
+        elif tag == "p":
+            if self.out and not "".join(self.out).endswith("\n\n"):
+                self.out.append("\n\n" if self.as_markdown else " ")
+        elif tag == "li":
+            self.out.append("\n- " if self.as_markdown else " ")
+        elif tag == "blockquote":
+            self.in_blockquote = True
+            if self.as_markdown:
+                self.out.append("\n> ")
+        elif tag == "a":
+            self.in_a = True
+            self.a_href = attr_dict.get("href", "")
+            self.a_classes = classes
+            self.a_buf = []
+
+    def handle_endtag(self, tag):
+        if tag == "p":
+            if self.as_markdown:
+                self.out.append("\n\n")
+            else:
+                self.out.append(" ")
+        elif tag == "blockquote":
+            self.in_blockquote = False
+            if self.as_markdown:
+                self.out.append("\n\n")
+        elif tag == "a" and self.in_a:
+            text = "".join(self.a_buf).strip()
+            href = self.a_href or ""
+            if not self.as_markdown:
+                self.out.append(text)
+            elif "hashtag" in self.a_classes or text.startswith("#"):
+                self.out.append(text)
+            elif "mention" in self.a_classes or text.startswith("@"):
+                self.out.append(f"[{text}]({href})" if href else text)
+            elif href and (text == href or text.rstrip("/") == href.rstrip("/")):
+                self.out.append(href)
+            elif href:
+                self.out.append(f"[{text}]({href})")
+            else:
+                self.out.append(text)
+
+            self.in_a = False
+            self.a_href = None
+            self.a_classes = set()
+            self.a_buf = []
+
+    def handle_data(self, data):
+        if self.in_a:
+            self.a_buf.append(data)
+        else:
+            if self.in_blockquote and self.as_markdown:
+                data = data.replace("\n", "\n> ")
+            self.out.append(data)
+
+    def get_text(self):
+        result = "".join(self.out).strip()
+        if self.as_markdown:
+            result = re.sub(r"\n{3,}", "\n\n", result)
+        else:
+            result = re.sub(r"\s+", " ", result)
+        return result
+
+
+def html_to_markdown(html_str):
+    parser = MastodonHTMLConverter(as_markdown=True)
+    parser.feed(html_str or "")
+    parser.close()
+    return parser.get_text()
+
+
+def html_to_plain(html_str):
+    parser = MastodonHTMLConverter(as_markdown=False)
+    parser.feed(html_str or "")
+    parser.close()
+    return parser.get_text()
+
+
+def parse_link_header(link_header):
+    """Extract rel -> {url, min_id, max_id} from HTTP Link header."""
+    links = {}
+    if not link_header:
+        return links
+    for part in link_header.split(","):
+        match = re.match(r'\s*<([^>]+)>\s*;\s*rel="([^"]+)"', part)
+        if match:
+            url, rel = match.groups()
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            links[rel] = {
+                "url": url,
+                "min_id": qs.get("min_id", [None])[0],
+                "max_id": qs.get("max_id", [None])[0],
+            }
+    return links
+
+
+def api_get(url, token):
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "User-Agent": USER_AGENT,
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            links = parse_link_header(resp.headers.get("Link", ""))
+            return data, links
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {e.code} for {url}: {body}") from e
+
+
+def fetch_new_items(instance, token, endpoint, state, backfill=False):
+    """
+    Fetch new bookmarks or favourites using Link-header min_id cursor.
+    Mastodon bookmarks/favourites use internal IDs in Link headers rather than
+    status IDs, so we persist the latest `prev` min_id between weekly polls.
+    """
+    base_url = f"{instance.rstrip('/')}/api/v1/{endpoint}"
+    cursor_key = f"{endpoint}_min_id"
+    seen_key = f"{endpoint}_seen_ids"
+
+    saved_min_id = state.get(cursor_key)
+    seen_ids = set(state.get(seen_key, []))
+    collected = []
+    newest_min_id = saved_min_id
+
+    if saved_min_id and not backfill:
+        # Poll forward from last saved min_id
+        next_url = f"{base_url}?min_id={urllib.parse.quote(saved_min_id)}&limit=40"
+        while next_url:
+            items, links = api_get(next_url, token)
+            if not items:
+                break
+            collected.extend(items)
+            prev_info = links.get("prev")
+            if prev_info and prev_info.get("min_id"):
+                newest_min_id = prev_info["min_id"]
+                next_url = prev_info["url"]
+            else:
+                next_url = None
+    else:
+        # Initial run (latest 40) or full backfill
+        next_url = f"{base_url}?limit=40"
+        first_page = True
+        while next_url:
+            items, links = api_get(next_url, token)
+            if not items:
+                break
+            if first_page:
+                prev_info = links.get("prev")
+                if prev_info and prev_info.get("min_id"):
+                    newest_min_id = prev_info["min_id"]
+                first_page = False
+            collected.extend(items)
+            if backfill and links.get("next"):
+                next_url = links["next"]["url"]
+            else:
+                next_url = None
+
+    new_items = []
+    for item in collected:
+        sid = str(item["id"])
+        if sid not in seen_ids:
+            new_items.append(item)
+            seen_ids.add(sid)
+
+    if newest_min_id:
+        state[cursor_key] = newest_min_id
+    # Keep recent seen IDs bounded to avoid unbounded state growth
+    state[seen_key] = list(seen_ids)[-5000:]
+    return new_items
+
+
+def to_local_date(iso_str):
+    # Replace trailing 'Z' for compatibility with Python < 3.11
+    dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+    return dt.astimezone().strftime("%Y-%m-%d")
+
+
+def yaml_quote(value):
+    # json.dumps produces valid YAML double-quoted strings with proper escaping
+    return json.dumps(value, ensure_ascii=False)
+
+
+def build_markdown(status, kind, poll_date):
+    target = status.get("reblog") or status
+    spoiler = (target.get("spoiler_text") or "").strip()
+    plain_body = html_to_plain(target.get("content") or "")
+    md_body = html_to_markdown(target.get("content") or "")
+
+    if spoiler:
+        title = spoiler
+    elif plain_body:
+        title = plain_body[:30].strip()
+    else:
+        title = f"Post {target['id']}"
+
+    posted_date = to_local_date(target["created_at"])
+    tags = [t["name"] for t in target.get("tags", []) if t.get("name")]
+    tags_yaml = "[" + ", ".join(tags) + "]"
+
+    account = target.get("account") or {}
+    acct = account.get("acct", "")
+    author_name = account.get("display_name") or account.get("username") or acct
+    post_url = target.get("url") or target.get("uri") or ""
+
+    # Use bookmarked_date per your schema (for favourites, also record favourited_date)
+    date_field_lines = []
+    if kind == "bookmarks":
+        date_field_lines.append(f"bookmarked_date: {poll_date}")
+    else:
+        date_field_lines.append(f"favourited_date: {poll_date}")
+
+    lines = [
+        "---",
+        f"title: {yaml_quote(title)}",
+        f"posted_date: {posted_date}",
+        *date_field_lines,
+        f"date: {poll_date}",
+        f"tags: {tags_yaml}",
+        f"type: {kind[:-1]}",  # "bookmark" or "favourite"
+        f"author: {yaml_quote(f'{author_name} (@{acct})')}",
+        f"url: {post_url}",
+        "---",
+        "",
+    ]
+
+    if spoiler:
+        lines.append(f"**CW:** {spoiler}\n")
+
+    if md_body:
+        lines.append(md_body)
+
+    media = target.get("media_attachments") or []
+    if media:
+        lines.append("")
+        for m in media:
+            m_url = m.get("url") or m.get("remote_url") or ""
+            alt = (m.get("description") or m.get("type") or "attachment").replace("\n", " ")
+            if m.get("type") == "image":
+                lines.append(f"![{alt}]({m_url})")
+            else:
+                lines.append(f"- [{alt}]({m_url})")
+
+    card = target.get("card")
+    if card and card.get("url"):
+        card_title = card.get("title") or card["url"]
+        lines.append(f"\n> Link: [{card_title}]({card['url']})")
+
+    lines.append("")
+    return "\n".join(lines), posted_date, target["id"]
+
+
+def load_json(path, default):
+    if path.exists():
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return default
+
+
+def save_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Sync Mastodon bookmarks & favourites to Markdown.")
+    parser.add_argument("--backfill", action="store_true", help="Fetch full history on initial run.")
+    args = parser.parse_args()
+
+    if not CONFIG_PATH.exists():
+        print(f"Missing config file: {CONFIG_PATH}", file=sys.stderr)
+        sys.exit(1)
+
+    config = load_json(CONFIG_PATH, {})
+    instance = config["instance"]
+    token = config["access_token"]
+    output_dir = Path(os.path.expanduser(config["output_dir"]))
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    state = load_json(STATE_PATH, {})
+    poll_date = datetime.now().astimezone().strftime("%Y-%m-%d")
+
+    written = 0
+    for endpoint in ("bookmarks", "favourites"):
+        items = fetch_new_items(instance, token, endpoint, state, backfill=args.backfill)
+        for status in items:
+            md_content, posted_date, status_id = build_markdown(status, endpoint, poll_date)
+            kind_singular = endpoint[:-1]
+            filename = f"{posted_date}-{kind_singular}-{status_id}.md"
+            filepath = output_dir / filename
+            if not filepath.exists():
+                filepath.write_text(md_content, encoding="utf-8")
+                written += 1
+
+    save_json(STATE_PATH, state)
+    print(f"[{datetime.now().isoformat(timespec='seconds')}] Sync complete. Wrote {written} new files.")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Make it executable and test:
+
+```
+chmod +x ~/bin/mastodon_sync.py
+/usr/bin/python3 ~/bin/mastodon_sync.py
+```
+
+Step 4 Crontab
+
+Open crontab (and make sure you know where your python is located using `which python`):
+
+```
+crontab -e
+```
+
+Add this:
+```
+0 9 * * 0 /usr/bin/python3 /Users/YOUR_USERNAME/bin/mastodon_sync.py >> /Users/YOUR_USERNAME/Library/Logs/mastodon_sync.log 2>&1
+```
+and that'll be Sunday mornings sorted out.
+
 

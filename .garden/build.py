@@ -384,10 +384,9 @@ document.querySelectorAll('.garden-map').forEach((el) => {
       <a class="site-brand" href="{site_url('')}">{site_title}</a>
       <nav class="site-nav">
         <a href="{site_url('')}">Notes</a>
-        <a href="{site_url('graph.html')}">Graph</a>
+        <a href="{site_url('map.html')}">Map</a>
         <a href="{site_url('tags.html')}">Tags</a>
-      </nav>
-      <div class="search-wrap">
+      </nav><div class="search-wrap">
         <input id="garden-search" type="search" placeholder="Search notes..." aria-label="Search notes">
         <div id="search-results" class="search-results" hidden></div>
       </div>
@@ -748,6 +747,280 @@ def build() -> None:
     </script>
     """
     (OUT_DIR / "graph.html").write_text(page_shell("Graph", graph_body, config), encoding="utf-8")
+
+    # Write UMAP Galaxy (map.json & map.html) from .garden/semantic_map.json
+    galaxy_path = GARDEN_DIR / "semantic_map.json"
+    if galaxy_path.exists():
+        galaxy_data = json.loads(galaxy_path.read_text("utf-8"))
+        pts_by_rel = {
+            pt["rel_no_ext"].lower(): pt
+            for pt in galaxy_data.get("points", [])
+        }
+        map_nodes = []
+        for n in notes:
+            pt = pts_by_rel.get(n["rel_no_ext"])
+            if not pt:
+                continue
+            map_nodes.append({
+                "id": n["slug"],
+                "title": n["title"],
+                "url": n["url"],
+                "tags": n["tags"],
+                "date": n["date"],
+                "author": pt.get("author", ""),
+                "posted_date": pt.get("posted_date", ""),
+                "x": pt["x"],
+                "y": pt["y"],
+                "cluster_id": pt.get("cluster_id", 0),
+                "cluster_label": pt.get("cluster_label", ""),
+                "color": pt.get("color", "#6b5b95"),
+                "snippet": pt.get("snippet", ""),
+            })
+
+        map_payload = {
+            "clusters": galaxy_data.get("clusters", []),
+            "nodes": map_nodes,
+        }
+        (OUT_DIR / "map.json").write_text(json.dumps(map_payload), encoding="utf-8")
+
+        map_body = f"""
+        <h1>Bookmark Galaxy</h1>
+        <p style="margin-bottom:0.75rem;color:#64748b;font-size:0.95rem;">
+          UMAP semantic projection of your notes. Drag to pan, scroll to zoom, hover to inspect, click any point to open in a new window.
+        </p>
+        <div class="graph-controls" style="display:flex;gap:0.75rem;align-items:center;flex-wrap:wrap;margin-bottom:0.75rem;">
+          <input id="galaxy-filter" type="search" placeholder="Filter by title, author, or #tag..." style="padding:0.4rem 0.65rem;min-width:250px;border:1px solid #cbd5e1;border-radius:6px;">
+          <button id="galaxy-reset" type="button" style="padding:0.4rem 0.75rem;cursor:pointer;border:1px solid #cbd5e1;border-radius:6px;background:#fff;">Reset View</button>
+          <span id="galaxy-count" style="font-size:0.85rem;color:#64748b;"></span>
+        </div>
+        <div style="position:relative;">
+          <canvas id="galaxy-canvas" width="960" height="640" style="width:100%;height:auto;border:1px solid #e2e8f0;border-radius:10px;background:#ffffff;cursor:grab;display:block;"></canvas>
+          <div id="galaxy-tooltip" hidden style="position:absolute;pointer-events:none;max-width:300px;background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:0.7rem 0.85rem;box-shadow:0 10px 28px rgba(15,23,42,0.14);font-size:0.86rem;line-height:1.35;z-index:10;"></div>
+        </div>
+        <script>
+        fetch('{site_url("map.json")}').then(r => r.json()).then(data => {{
+          const canvas = document.getElementById('galaxy-canvas');
+          const tooltip = document.getElementById('galaxy-tooltip');
+          const filterInput = document.getElementById('galaxy-filter');
+          const resetBtn = document.getElementById('galaxy-reset');
+          const countEl = document.getElementById('galaxy-count');
+          const ctx = canvas.getContext('2d');
+
+          const W = canvas.width, H = canvas.height;
+          const nodes = data.nodes || [];
+          const clusters = data.clusters || [];
+
+          let scale = 1, panX = 0, panY = 0;
+          let dragging = false, moved = false, lastX = 0, lastY = 0;
+          let hovered = null;
+          let query = '';
+
+          countEl.textContent = `${{nodes.length}} notes · ${{clusters.length}} regions`;
+
+          const worldToScreen = (nx, ny) => [
+            (nx * W) * scale + panX,
+            (ny * H) * scale + panY,
+          ];
+
+          const matchesFilter = (n) => {{
+            if (!query) return true;
+            const q = query.replace(/^#/, '');
+            return n.title.toLowerCase().includes(q) ||
+              n.author.toLowerCase().includes(q) ||
+              n.cluster_label.toLowerCase().includes(q) ||
+              n.tags.some(t => t.toLowerCase().includes(q)) ||
+              n.snippet.toLowerCase().includes(q);
+          }};
+
+          function draw() {{
+            ctx.clearRect(0, 0, W, H);
+
+            // 1. Soft cluster halos behind points for archipelago depth
+            clusters.forEach(c => {{
+              const [cx, cy] = worldToScreen(c.x, c.y);
+              const r = Math.min(W, H) * 0.14 * scale;
+              const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+              grad.addColorStop(0, c.color + '14');
+              grad.addColorStop(1, c.color + '00');
+              ctx.fillStyle = grad;
+              ctx.beginPath();
+              ctx.arc(cx, cy, r, 0, Math.PI * 2);
+              ctx.fill();
+            }});
+
+            // 2. Plot galaxy points
+            const rBase = Math.max(3.2, Math.min(7, 3.2 + Math.log2(Math.max(1, scale)) * 1.1));
+            const ordered = [...nodes].sort((a, b) => {{
+              if (a === hovered) return 1;
+              if (b === hovered) return -1;
+              return (matchesFilter(a) ? 1 : 0) - (matchesFilter(b) ? 1 : 0);
+            }});
+
+            ordered.forEach(n => {{
+              const [sx, sy] = worldToScreen(n.x, n.y);
+              if (sx < -20 || sx > W + 20 || sy < -20 || sy > H + 20) return;
+
+              const hit = matchesFilter(n);
+              const isHover = n === hovered;
+
+              ctx.beginPath();
+              ctx.arc(sx, sy, isHover ? rBase + 3.5 : rBase, 0, Math.PI * 2);
+              if (isHover) {{
+                ctx.fillStyle = n.color;
+                ctx.fill();
+                ctx.lineWidth = 2.5;
+                ctx.strokeStyle = '#111827';
+                ctx.stroke();
+              }} else {{
+                ctx.globalAlpha = hit ? (query ? 0.95 : 0.78) : 0.12;
+                ctx.fillStyle = n.color;
+                ctx.fill();
+                ctx.globalAlpha = 1;
+              }}
+            }});
+
+            // 3. Individual note labels emerge progressively when zoomed in
+            if (scale >= 1.6 || (query && nodes.filter(matchesFilter).length <= 20)) {{
+              ctx.font = '11px system-ui, -apple-system, sans-serif';
+              const placed = [];
+              ordered.forEach(n => {{
+                if (!matchesFilter(n) || n === hovered) return;
+                const [sx, sy] = worldToScreen(n.x, n.y);
+                if (sx < 0 || sx > W || sy < 0 || sy > H) return;
+                const label = n.title.length > 26 ? n.title.slice(0, 25) + '…' : n.title;
+                const tw = ctx.measureText(label).width;
+                const box = {{ x1: sx + rBase + 3, y1: sy - 8, x2: sx + rBase + 7 + tw, y2: sy + 6 }};
+                if (!placed.some(b => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2))) {{
+                  placed.push(box);
+                  ctx.lineWidth = 3;
+                  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+                  ctx.strokeText(label, sx + rBase + 4, sy + 3);
+                  ctx.fillStyle = '#334155';
+                  ctx.fillText(label, sx + rBase + 4, sy + 3);
+                }}
+              }});
+            }}
+
+            // 4. Floating cluster / region labels (Open Syllabus Galaxy style)
+            const clusterAlpha = Math.max(0.25, Math.min(0.95, 1.15 - (scale - 1) * 0.25));
+            ctx.font = '600 12px system-ui, -apple-system, sans-serif';
+            ctx.textAlign = 'center';
+            clusters.forEach(c => {{
+              const [cx, cy] = worldToScreen(c.x, c.y);
+              if (cx < -60 || cx > W + 60 || cy < -30 || cy > H + 30) return;
+              ctx.save();
+              ctx.globalAlpha = clusterAlpha;
+              ctx.lineWidth = 4;
+              ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+              ctx.strokeText(c.label, cx, cy - 10);
+              ctx.fillStyle = '#1e293b';
+              ctx.fillText(c.label, cx, cy - 10);
+              ctx.restore();
+            }});
+            ctx.textAlign = 'left';
+          }}
+
+          const getCanvasPos = (e) => {{
+            const rect = canvas.getBoundingClientRect();
+            return [
+              (e.clientX - rect.left) * (W / rect.width),
+              (e.clientY - rect.top) * (H / rect.height),
+              e.clientX - rect.left,
+              e.clientY - rect.top,
+            ];
+          }};
+
+          const findHit = (mx, my) => {{
+            let best = null, bestD = 12;
+            for (const n of nodes) {{
+              if (query && !matchesFilter(n)) continue;
+              const [sx, sy] = worldToScreen(n.x, n.y);
+              const d = Math.hypot(sx - mx, sy - my);
+              if (d < bestD) {{ bestD = d; best = n; }}
+            }}
+            return best;
+          }};
+
+          canvas.addEventListener('mousedown', (e) => {{
+            const [mx, my] = getCanvasPos(e);
+            dragging = true;
+            moved = false;
+            lastX = mx; lastY = my;
+            canvas.style.cursor = 'grabbing';
+          }});
+
+          window.addEventListener('mousemove', (e) => {{
+            const [mx, my, cssX, cssY] = getCanvasPos(e);
+            if (dragging) {{
+              const dx = mx - lastX, dy = my - lastY;
+              if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
+              panX += dx; panY += dy;
+              lastX = mx; lastY = my;
+              tooltip.hidden = true;
+              draw();
+              return;
+            }}
+            if (e.target !== canvas) {{ tooltip.hidden = true; return; }}
+            const hit = findHit(mx, my);
+            if (hit !== hovered) {{
+              hovered = hit;
+              draw();
+            }}
+            if (hit) {{
+              canvas.style.cursor = 'pointer';
+              const esc = (s) => String(s).replace(/[&<>"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
+              const badge = `<span style="display:inline-block;background:${{hit.color}};color:#fff;font-size:0.75rem;font-weight:600;padding:2px 8px;border-radius:6px;margin-bottom:5px;">${{esc(hit.cluster_label)}}</span>`;
+              const metaLine = [hit.author, hit.posted_date].filter(Boolean).map(esc).join(' · ');
+              tooltip.innerHTML = `${{badge}}<div style="font-weight:700;font-size:0.95rem;color:#0f172a;">${{esc(hit.title)}}</div>${{metaLine ? `<div style="color:#475569;margin-top:2px;">${{metaLine}}</div>` : ''}}`;
+              tooltip.style.left = Math.min(canvas.clientWidth - 260, cssX + 16) + 'px';
+              tooltip.style.top = Math.max(8, cssY - 14) + 'px';
+              tooltip.hidden = false;
+            }} else {{
+              canvas.style.cursor = 'grab';
+              tooltip.hidden = true;
+            }}
+          }});
+
+          window.addEventListener('mouseup', (e) => {{
+            if (!dragging) return;
+            dragging = false;
+            canvas.style.cursor = hovered ? 'pointer' : 'grab';
+            if (!moved && e.target === canvas) {{
+              const [mx, my] = getCanvasPos(e);
+              const hit = findHit(mx, my);
+              if (hit) window.open(hit.url, '_blank', 'noopener,noreferrer');
+            }}
+          }});
+
+          canvas.addEventListener('wheel', (e) => {{
+            e.preventDefault();
+            const [mx, my] = getCanvasPos(e);
+            const factor = e.deltaY < 0 ? 1.15 : 0.87;
+            const nextScale = Math.max(0.6, Math.min(12, scale * factor));
+            const ratio = nextScale / scale;
+            panX = mx - (mx - panX) * ratio;
+            panY = my - (my - panY) * ratio;
+            scale = nextScale;
+            draw();
+          }}, {{ passive: false }});
+
+          filterInput.addEventListener('input', () => {{
+            query = filterInput.value.trim().toLowerCase();
+            const nHits = nodes.filter(matchesFilter).length;
+            countEl.textContent = query ? `${{nHits}} / ${{nodes.length}} matching` : `${{nodes.length}} notes · ${{clusters.length}} regions`;
+            draw();
+          }});
+
+          resetBtn.addEventListener('click', () => {{
+            scale = 1; panX = 0; panY = 0;
+            draw();
+          }});
+
+          draw();
+        }});
+        </script>
+        """
+        (OUT_DIR / "map.html").write_text(page_shell("Galaxy", map_body, config), encoding="utf-8")
 
 
 if __name__ == "__main__":

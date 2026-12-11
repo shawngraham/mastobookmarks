@@ -428,17 +428,3 @@ Add this:
 0 9 * * 0 /usr/bin/python3 /Users/YOUR_USERNAME/bin/mastodon_sync.py >> /Users/YOUR_USERNAME/Library/Logs/mastodon_sync.log 2>&1
 ```
 and that'll be Sunday mornings sorted out.
-
-<!-- AUTO-SERENDIPITY:START -->
-## Auto-Serendipity
-
-### Most Similar
-- [[Mastodon tip that I saw someon]] *(similarity: 0.52)* <!-- serendipity:similar -->
-- [[An excellent new tool for the]] *(similarity: 0.44)* <!-- serendipity:similar -->
-- [[I reached out to the Humanitie]] *(similarity: 0.42)* <!-- serendipity:similar -->
-
-### Most Dissimilar
-- [[Any car can be a flying car if]] *(similarity: -0.19)* <!-- serendipity:dissimilar -->
-- [[Line one of this Kirschenbaum-]] *(similarity: -0.11)* <!-- serendipity:dissimilar -->
-
-<!-- AUTO-SERENDIPITY:END -->
